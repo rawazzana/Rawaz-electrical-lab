@@ -37,8 +37,13 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 #stage canvas{display:block}
 .zoom{position:absolute;top:10px;left:10px;display:flex;flex-direction:column;gap:6px;z-index:2}
 .zoom button{width:40px;height:40px;border-radius:11px;border:0;background:rgba(255,255,255,.94);color:#182029;font-size:20px;font-weight:700;line-height:1;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.18)}
-#hint{padding:9px 14px;font-size:13.5px;border-top:1px solid var(--line);min-height:44px}
-#hint.err{background:var(--bad-bg);color:var(--bad)}
+.hintbar{display:flex;align-items:center;gap:10px;padding:6px 10px 6px 12px;border-top:1px solid var(--line);min-height:50px}
+.hintbar:has(#hint.err){background:var(--bad-bg)}
+#hint{flex:1;min-width:0;font-size:13.5px;padding:2px 4px}
+#hint.err{color:var(--bad);font-weight:600}
+.undo{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:38px;padding:4px 13px}
+.undo svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.undo:disabled{opacity:.4;cursor:default}
 .palette{display:flex;flex-direction:column;gap:10px}
 .group{display:flex;flex-direction:column;gap:5px;min-width:0}
 .group>span{font-size:.8rem;font-weight:700;color:var(--muted)}
@@ -106,7 +111,7 @@ figure{margin:0}
     <div id="stage">
       <div class="zoom" dir="ltr"><button id="zIn" aria-label="زووم ئین">+</button><button id="zOut" aria-label="زووم ئاوت">−</button><button id="zFit" aria-label="ڕیسێت ڤیو">⟲</button></div>
     </div>
-    <div id="hint" role="status">بۆردەکە لۆد دەبێت…</div>
+    <div class="hintbar"><div id="hint" role="status">بۆردەکە لۆد دەبێت…</div><button class="btn undo" id="undoBtn" disabled aria-label="گەڕانەوە بۆ دۆخی پێشوو"><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>گەڕانەوە</button></div>
   </div>
 
   <div class="palette" id="palette" role="toolbar" aria-label="پارت و تووڵەکان">
@@ -278,6 +283,11 @@ function analyze(){
   if(p.type==='res'&&pw>p.pw){o.hot=true;W(LT(nm)+' '+LT(eng(pw,'W',3))+' پاوەر سەرف دەکات، کە زیاترە لە ڕەیتینگی '+LT(p.pw+' W')+'. زۆر گەرم دەبێت.');}
   if(p.type==='lamp'){o.glow=Math.min(1.6,pw/p.pr);if(pw>1.5*p.pr)W(LT(nm)+' '+LT(eng(pw,'W',3))+' وەردەگرێت، بەڵام ڕەیتینگی '+LT(p.pr+' W')+'ـە. دەسووتێت.');}
   if(p.type==='fuse'&&p.blown)W('فیوزی '+LT(nm)+' سووتاوە. کێشەکە چاک بکە، پاشان دەستی لێ بدە و فیوزەکە بگۆڕە.');}
+ /* current in every test lead (positive = from end a to end b): drives the yellow flow animation */
+ O.leads={};
+ for(const e of net.els){const L=e.tag.lead;if(!L)continue;let dc=0;const ac=[];
+  for(const s of sols){const ir=(s.xr[e.a]-s.xr[e.b])/0.02,ii=(s.xi[e.a]-s.xi[e.b])/0.02;if(s.f===0)dc=ir;else ac.push({f:s.f,re:ir,im:ii});}
+  O.leads[L.id]={dc:Math.abs(dc)<5e-6?0:dc,ac:ac.filter(a=>Math.hypot(a.re,a.im)>5e-6)};}
  /* hide the solver's leakage noise on open circuits */
  const z=(v,lim)=>Math.abs(v)<lim?0:v;
  for(const o of Object.values(O.parts)){o.vdc=z(o.vdc,1e-6);o.vac=z(o.vac,1e-6);o.idc=z(o.idc,5e-8);o.iac=z(o.iac,5e-8);o.p=z(o.p,1e-9);}
@@ -536,8 +546,34 @@ function updateFx(){clearGroup(fxG);
  if(PENDP)mark(new THREE.Vector3(sx(PENDP[0]),(STACK.get(key(PENDP))||0)+0.8,sz(PENDP[1])));}
 function save(){try{localStorage.setItem('rawaz-lab-v1',JSON.stringify(S,(k,v)=>k.startsWith('_')?undefined:v));}catch(e){}}
 let instSig='';
-function commit(opt={}){save();O=analyze();rebuild();updateDisplays();if(opt.panel!==false)renderProps();else refreshPropsReadout();renderReadings();renderWarn();
+function commit(opt={}){save();O=analyze();if(!opt.noTrack)track(opt.panel===false);rebuild();updateDisplays();if(opt.panel!==false)renderProps();else refreshPropsReadout();renderReadings();renderWarn();
  const sig=S.insts.map(i=>i.id).join();if(sig!==instSig){instSig=sig;frame();}}
+
+/* ---------- undo: every change is kept as a snapshot of the bench ---------- */
+let HIST=[],LAST=null,HT=0;
+const snap=()=>JSON.stringify(S,(k,v)=>k.startsWith('_')?undefined:v);
+function updateUndo(){$('undoBtn').disabled=!HIST.length;}
+function track(drag){const cur=snap();if(LAST===null){LAST=cur;return;}if(cur===LAST)return;const now=performance.now();
+ if(!(drag&&now-HT<900))HIST.push(LAST);          /* dragging a slider counts as one step */
+ if(HIST.length>100)HIST.shift();HT=drag?now:0;LAST=cur;updateUndo();}
+function undo(){if(!HIST.length)return;S=JSON.parse(HIST.pop());PENDL=PENDP=null;commit({noTrack:true});LAST=snap();HT=0;updateUndo();hint('گەڕایەوە بۆ دۆخی پێشوو.');}
+$('undoBtn').onclick=undo;
+addEventListener('keydown',e=>{if(!(e.ctrlKey||e.metaKey)||e.shiftKey||e.key.toLowerCase()!=='z')return;const t=e.target&&e.target.tagName;if(t==='INPUT'||t==='SELECT'||t==='TEXTAREA')return;e.preventDefault();undo();});
+
+/* ---------- current flow: small yellow dots travelling along each cable, in the direction of the current (+ to -) ---------- */
+const FLOWMAX=1800,flowMesh=new THREE.InstancedMesh(new THREE.SphereGeometry(0.46,14,10),new THREE.MeshBasicMaterial({color:col('#ffd21a')}),FLOWMAX);
+flowMesh.frustumCulled=false;flowMesh.count=0;flowMesh.raycast=()=>{};scene.add(flowMesh);
+const FLOW={},_fo=new THREE.Object3D();let flowT=performance.now();
+const strength=i=>Math.max(0,Math.min(1,(Math.log10(Math.max(i,1e-9))+5)/4));   /* 10 uA -> 0 ... 1 A -> 1 */
+function flowStep(){const now=performance.now(),dt=Math.min(0.1,(now-flowT)/1000);flowT=now;let n=0;
+ if(O&&O.leads)for(const g of leadsG.children){const cv=g.userData.curve,c=O.leads[g.userData.id];if(!cv||!c||!(c.dc||c.ac.length))continue;
+  const F=FLOW[g.userData.id]||(FLOW[g.userData.id]={s:0,th:0});
+  F.s+=Math.sign(c.dc)*(10+14*strength(Math.abs(c.dc)))*dt;F.th+=dt*2*Math.PI;      /* DC: steady drift, faster with more current */
+  let off=F.s;c.ac.forEach(a=>{off+=(1.6+2.4*strength(Math.hypot(a.re,a.im)))*Math.sin(F.th*Math.min(3,a.f/c.ac[0].f)+Math.atan2(a.im,a.re));});   /* AC: swings back and forth */
+  const L=cv.getLength(),m=Math.max(2,Math.round(L/3.2)),sp=L/m;
+  for(let i=0;i<m&&n<FLOWMAX;i++){const d=(((i*sp+off)%L)+L)%L,e=Math.min(1,Math.min(d,L-d)/1.6);if(e<0.08)continue;
+   _fo.position.copy(cv.getPointAt(d/L));_fo.scale.setScalar(e);_fo.updateMatrix();flowMesh.setMatrixAt(n++,_fo.matrix);}}
+ flowMesh.count=n;flowMesh.instanceMatrix.needsUpdate=true;}
 
 /* ---------- camera: fit everything on the bench into the view ---------- */
 function benchPoints(){const v=(x,y,z)=>new THREE.Vector3(x,y,z),pts=[];
@@ -701,7 +737,7 @@ function drawStatic(){drawBoard();drawDmmFace();drawPsFace('dc');drawPsFace('ac'
 /* canvas text needs the Kurdish font: redraw once it arrives */
 if(document.fonts){Promise.all(['500','600','700','800'].map(w=>document.fonts.load(w+' 40px Vazirmatn','ڕێزیستانس 470 Ω'))).then(()=>{drawStatic();commit();}).catch(()=>{});}
 new ResizeObserver(fitCam).observe(stage);
-(function loop(){ctr.update();renderer.render(scene,cam);requestAnimationFrame(loop);})();
+(function loop(){ctr.update();flowStep();renderer.render(scene,cam);requestAnimationFrame(loop);})();
 </script>
 </body>
 </html>
